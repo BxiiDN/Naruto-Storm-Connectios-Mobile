@@ -105,6 +105,152 @@ Alur harness (`cpk_pipeline.h`, sama untuk referensi dan hasil rekompilasi):
 
 Bukti ini mencakup **pembacaan arsip aset** (dekripsi dan dekompresi) oleh kode game di ARM64. Bukti ini **tidak** mencakup lapisan CRI File System (binder, loader, I/O asinkron). Lapisan tersebut belum dilift.
 
+## M1: dispatch tidak langsung (call/jmp tidak langsung, vtable, callback, tail call, jump table)
+
+Status: **terbukti** pada kode sintetis milik proyek dan pada jalur startup game asli (Bukti 3).
+
+- **Tabel dispatch** `FUNCS[]` memetakan VA x86-64 ke fungsi C hasil rekompilasi. `recomp_dispatch(cpu, target, pemanggil)`
+  mencarinya dengan pencarian biner. Yang dihitung sebagai awal fungsi hanya:
+  - entri `.pdata` primer (fragmen berantai `UNW_FLAG_CHAININFO` diperlakukan sebagai bagian fungsi induknya);
+  - target relokasi DIR64 yang menunjuk ke kode (vtable, tabel pointer fungsi, callback statis): 61.711 target,
+    35.377 di antaranya fungsi leaf tanpa `.pdata`;
+  - ekspor.
+
+  Alamat kode lain **bukan** awal fungsi.
+- **Impor**: slot IAT berisi sentinel `0x7FFE00000000 + 16k`. Pointer hasil `GetProcAddress` berisi
+  `0x7FFF00000000 + 16k`. Panggilan tidak langsung ke sentinel dijalankan oleh implementasi impor. Impor yang belum
+  ada akan trap dengan namanya.
+- **Jump table** MSVC (basis ImageBase, termasuk tabel indeks byte) dan clang (relatif tabel) dipulihkan secara
+  statis dari pola `cmp/ja` + `movzx`/`mov` + `add` + `jmp`, lalu menjadi `switch` dengan `default` = trap.
+- **Semantik sumber dipertahankan**:
+  - argumen di rcx/rdx/r8/r9 + stack, shadow space, dan nilai kembali rax/xmm0;
+  - `call` mendorong alamat kembali x86 asli ke stack guest, lalu dicek setelah kembali;
+  - tail call memakai alamat kembali milik pemanggil;
+  - `ret imm`;
+  - shadow call stack untuk laporan.
+- **Target tidak dikenal**: trap dengan alamat pemanggil, alamat tujuan, dan klasifikasinya (awal fungsi yang belum
+  direkompilasi / alamat kode yang bukan awal fungsi / data / di luar image). Tidak ada fallback interpreter atau
+  JIT, dan tidak ada nilai sukses palsu.
+
+**Uji diferensial** (`m1/run_m1.sh [--device]`). PE uji dibuat dari kode sendiri (`m1_test.cpp`, `m1_msvc.s`,
+`m2_*.s`) dengan clang `x86_64-pc-windows-msvc` + lld-link. Referensinya byte x86-64 asli di host. Hasil rekompilasinya
+dijalankan di host dan di Pad 6 (ARM64).
+
+| Uji | Isi |
+|---|---|
+| `t_fptr`, `t_virtual`, `t_callback`, `t_tail`, `t_switch_clang`, `t_switch_msvc`, `t_switch_msvc_byte`, `t_import_ptr` | pointer fungsi, vtable (termasuk turunan), callback (termasuk impor sebagai callback), tail call, tiga bentuk jump table, pointer impor dari IAT |
+| `m2_cmpxchg`, `m2_xchg_xadd`, `m2_bt`, `m2_sbb_adc`, `m2_rot`, `m2_mul`, `m2_sse`, `m2_gs` | atomik/`lock`, bit test, carry, rotasi, `mul`/`imul` (CF/OF), data SSE, `gs:` TEB/TLS |
+| `m2_fp32`, `m2_fp64`, `m2_cvt`, `m2_packed_fp` | float skalar/packed: QNaN/SNaN di kedua urutan operand, indefinite, ±0, ±inf, subnormal, tie pembulatan, `maxss`/`minss` dengan NaN dan ±0, `comiss`/`ucomiss` unordered, `cvtt*`/`cvt*` di luar jangkauan, int64 besar → float |
+| `m2_packed_mov`, `m2_int_misc` | shuffle/unpack/shift byte/integer packed, `idiv` 32/64, `bsr`/`bsf` (sumber 0), `bswap`, `rep stos`/`movs` tumpang tindih |
+
+- Hasil: **22 uji, 473.632 panggilan, identik** di host dan Pad 6. DIGEST
+  `0c99b0eb038ecb303cf56febeedd8e9c3609ebd230f76d38553f8d8c3a3ec752`. Mekanisme yang dieksekusi: dispatch→fungsi
+  1.724.414 kali, dispatch→impor 109.985 kali, jump table 43.891 kali.
+- Kontrol negatif:
+  - lompat ke tengah fungsi: x86 asli diam-diam mengembalikan 3 (exit 0), sedangkan hasil rekompilasi **trap**
+    dengan klasifikasi (host dan Pad 6);
+  - impor hilang → trap dengan nama impor;
+  - `movaps` tidak rata: x86 SIGSEGV, rekompilasi trap `#GP`;
+  - mutasi jump table: 26 trap, 10 identik, 0 salah diam-diam;
+  - helper NaN diganti aritmetika ARM apa adanya → `m2_fp32` **berbeda** di Pad 6. Ini membuktikan uji float memang
+    mendeteksi semantik NaN ARM.
+- Kode diuji dengan `-ffp-contract=off -fno-fast-math`, tanpa FMA yang mengubah pembulatan.
+
+## M2: instruksi yang menghalangi jalur init terpilih
+
+Instruksi ditambahkan hanya jika muncul di closure jalur startup. Instruksi terbanyak di seluruh closure `__xc`
+(sebelum M2): `unpcklps` 2.881, `movlhps` 2.693, `cvtdq2ps` 1.407, `shufps` 656, `cvtpd2ps` 604, `cvtps2pd` 524,
+`cvtdq2pd` 269, `pshufd` 168, `psrldq` 136, `mulps` 133, … `idiv` 41, `rep` 29, `bsr` 8, `bswap` 8.
+
+- Float memakai helper bersama di `recomp_rt.h`: NaN = operand pertama yang di-quiet, invalid = real indefinite
+  `0xFFC00000`/`0xFFF8…`, `max`/`min` = `a>b?a:b`/`a<b?a:b`, konversi di luar jangkauan = `0x80000000…`. Lajur
+  packed memakai helper skalar yang sama. MXCSR tidak dimodelkan; `ldmxcsr`/`stmxcsr` belum didukung, sehingga
+  game yang mengubah mode pembulatan/FTZ akan trap.
+- `cpuid` memakai **profil CPU virtual** yang sama di kedua sisi: vendor `NSCMvirtCPU0`, max leaf 1, baseline
+  x86-64 (FPU CX8 CMOV MMX FXSR SSE SSE2), tanpa SSE3+/AVX/OSXSAVE. Profil ini hanya mengiklankan fitur yang
+  benar-benar diimplementasikan. Akibatnya `__isa_available` = SSE2, dan `xgetbv` = `#UD` (trap), sama seperti di
+  CPU yang tidak mengiklankan OSXSAVE.
+- `movabs`, `gs:[0x30]`/`gs:[0x58]` (TEB, larik TLS), dan blok TLS (template `0x141CD6960…`, indeks di
+  `0x149752C10`) sudah dipakai di jalur startup.
+
+## Memori
+
+- Uji reservasi di Pad 6 (`memmap/run_reserve.sh`), pada proses native terpisah **dan** proses ART (`app_process`):
+  image `0x140000000–0x149E86000`, arena `VirtualAlloc` 8 GiB `0x200000000–0x400000000`, serta stack/TEB 64 MiB
+  `0x400000000`. Ketiganya **direservasi di alamat asli** dengan `MAP_FIXED_NOREPLACE`, tanpa mapping yang tumpang
+  tindih, dan commit+tulis berhasil. Ruang VA Pad 6 ±39 bit (mapping tertinggi `0x7f…`). Proses aplikasi hasil fork
+  zygote belum diuji.
+- Sentinel impor (`0x7FFE…`, `0x7FFF…`) berada di luar VA 39 bit Pad 6. Sentinel ini hanya token di data dan tidak
+  pernah dipetakan maupun dieksekusi di ARM64, jadi tidak perlu translasi.
+- Hasil rekompilasi saat ini masih memakai memori guest per halaman (translasi lewat tabel hash + TLB), bukan
+  identity map. Karena reservasi di alamat asli terbukti tersedia, identity map (M3) dapat dikerjakan tanpa
+  translasi alamat.
+
+## Bukti 3: startup CRT asli NSUNSC.exe sampai WinMain
+
+`init/run_start.sh /path/NSUNSC.exe N [--device]` menjalankan urutan yang sama dengan Windows:
+
+1. loader: callback TLS (`DLL_PROCESS_ATTACH`);
+2. entry `0x1414426CC`;
+3. `__security_init_cookie`, `__isa_available_init` (`cpuid`), `__scrt_initialize_crt`;
+4. `_initterm_e(__xi)`: 3 initializer C, termasuk thread-safe statics;
+5. `_initterm(__xc)`: 21.705 initializer C++ statis;
+6. WinMain.
+
+Titik pemeriksaan ada di initializer `__xc` ke-N (`NSCM_XC_LIMIT`) atau di masuk WinMain (`--stop 0x1406110d0`).
+Laporan berisi register argumen dan non-volatil, setiap halaman `.data`/BSS/`.msvcjmc`/TEB/TLS/arena yang berubah dari
+isi image, beserta digest-nya. Laporan referensi x86 asli dan hasil rekompilasi di-*diff*.
+
+- **Lapisan impor bersama** (`w32/`). Logikanya sama untuk referensi dan hasil rekompilasi; yang berbeda hanya
+  akses memori. Semua deterministik dan nyata, dan kasus yang belum dimodelkan menjadi trap (bukan sukses):
+  - `VirtualAlloc`/`Free`/`Query` di arena;
+  - heap CRT di atas arena;
+  - CriticalSection satu thread: deadlock → trap;
+  - jam virtual (`QueryPerformanceCounter`, `GetSystemTimeAsFileTime`, `timeGetTime`, `GetTickCount`);
+  - `GetModuleHandleW`/`LoadLibraryA`/`GetProcAddress` hanya untuk modul/fungsi yang dimodelkan;
+  - `_initterm`/`_initterm_e` memanggil kembali kode game;
+  - string/memori/printf CRT;
+  - `abort`/`terminate`/`exit`/`TerminateProcess`/pengecualian C++ → trap.
+
+  Daftar dan perilaku lengkap ada di `w32/w32.c`.
+- **Kesetaraan state yang ketat**. Kode game menyalin padding struct dari stack yang belum diinisialisasi. Karena
+  itu harness referensi juga menyamakan:
+  - alamat kembali callback (`0xDEADC0DE`);
+  - register volatile setelah impor (GPR diracun, xmm1–5 dinol);
+  - register non-volatil guest saat impor memanggil balik game.
+
+  Tanpa langkah ini, initializer ke-1.821 (`0x14000CC10`) menghasilkan 12 byte berbeda.
+- **Penemuan akar saat build**. Lifter hanya mengikuti panggilan langsung dan pointer fungsi. Dispatch ke awal
+  fungsi game yang belum direkompilasi menjadi trap; skrip lalu menambahkan target itu beserta vtable di sekitarnya
+  (±1 KiB) sebagai akar dan merekompilasi ulang. Semuanya tetap AOT. Memasukkan seluruh isi vtable sekaligus
+  menghasilkan 183 MB C hanya untuk 100 initializer.
+- **Perbaikan dari uji ini**: fungsi yang dipecah MSVC menjadi beberapa fragmen `.pdata` sebelumnya dianggap
+  tail call ke "fungsi baru", sehingga loop menjadi rekursi C dan stack host meluap di initializer ke-478. Sekarang
+  fragmen berantai dipetakan ke induknya.
+
+Hasil:
+
+| Titik pemeriksaan | Fungsi direkompilasi | Halaman berubah | Host | Pad 6 |
+|---|---:|---:|---|---|
+| `__xi` selesai (N=0) | 61 | 7 | identik, DIGEST `bf6eb49a…` | — |
+| N=100 initializer C++ | 927 | 9 | identik, DIGEST `2cbfb91e…` | — |
+| N=2000 initializer C++ | 7.488 (351.002 instruksi) | 30 | identik, DIGEST `02dbd87a…` | belum: build ARM64 (±200 MB C) dihentikan karena memori WSL (4 GB) habis |
+
+- Pada N=2000, eksekusi hasil rekompilasi memakai dispatch tidak langsung 2.168 kali. Fungsi terakhir yang selesai:
+  `0x14000F250` (`__xc[1999]`).
+- **Referensi x86 asli dengan lapisan impor yang sama menjalankan ke-21.705 initializer dan sampai di WinMain**.
+  Hambatan berikutnya di sisi rekompilasi adalah ukuran closure. Initializer 2000–21.705 + kebutuhan dispatch
+  menghasilkan ±32.700 fungsi dan ±1 juta instruksi, sehingga perlu build paralel (`--split`). Instruksi yang masih
+  di luar dukungan di closure itu (`movhpd`, `sqrtpd`, `paddq`, sebagian pembacaan flag) akan muncul sebagai trap
+  dengan alamatnya.
+- **Steam tidak disentuh** sampai WinMain. `SteamAPI_RestartAppIfNecessary`/`SteamAPI_Init` baru dipanggil di
+  WinMain (lihat `docs/STEAMWORKS-DEPENDENSI.md`).
+
+Sebelumnya `Memory::Initialize` (`0x1406112E0`) dijalankan sendiri di luar urutan startup. Hasilnya, x86 asli dan
+hasil rekompilasi berhenti di titik yang sama, yaitu `SetEvent(NULL)` dari `_Init_thread_notify`, karena initializer
+thread-safe statics (`__xi`) belum dijalankan. Itulah alasan target diganti menjadi startup CRT asli yang
+urutannya benar.
+
 ## Peta hambatan menuju inisialisasi game (bukti kode)
 
 Enam ditambah tujuh fungsi yang lolos **tidak** berarti exe dapat dikonversi. Angka berikut diukur pada exe di atas.
@@ -153,3 +299,12 @@ Launcher tetap menampilkan **"Runtime game belum terpasang"**. Belum ada runtime
   - analisis dataflow flag;
   - TLB pada memori guest.
 - Seluruh Bukti 1 dijalankan ulang setelah setiap perubahan dan tetap identik.
+- M1/M2 (sesi ini):
+  - tabel dispatch dan sentinel impor;
+  - jump table, `ret imm`, `lock`, `cmpxchg`/`xadd`/`xchg`, `bt*`, `sbb`/`adc`, `rol`/`ror`, `mul`/`imul`;
+  - SSE skalar/packed dengan semantik x86, `idiv`, `bsr`/`bsf`, `bswap`, `rep stos`/`movs`;
+  - `cpuid`/`xgetbv` lewat profil CPU virtual, `--stop`, `--roots-file`, `--split`;
+  - fragmen `.pdata` berantai.
+
+  Regresi setelah perubahan terakhir di host dan Pad 6: RNG/hash 3.069.737 keluaran (oracle mismatch 0) identik,
+  CPK sampel DIGEST `2930493731d71c25…` identik.

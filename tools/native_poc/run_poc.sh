@@ -18,7 +18,7 @@ ROOTS=(0x140eba300 0x14132d580 0x14132d1f0 0x1410ac040)
 mkdir -p "$OUT"
 
 "${PYTHON:-python3}" "$HERE/x64recomp.py" "$EXE" "$OUT/nucc_recomp.c" "${ROOTS[@]}"
-CFLAGS=(-O2 -Wall -Wno-unused-label -I"$HERE")
+CFLAGS=(-O2 -ffp-contract=off -fno-fast-math -Wall -Wno-unused-label -I"$HERE")
 cc "${CFLAGS[@]}" -o "$OUT/native_ref" "$HERE/native_ref.c" "$HERE/recomp_rt.c"
 cc "${CFLAGS[@]}" -o "$OUT/test_recomp_host" "$HERE/test_recomp.c" "$HERE/recomp_rt.c" "$OUT/nucc_recomp.c"
 "$NDK_BIN/aarch64-linux-android29-clang" "${CFLAGS[@]}" -fPIE -pie -o "$OUT/test_recomp_arm64" \

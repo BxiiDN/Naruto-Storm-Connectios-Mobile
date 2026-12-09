@@ -1,0 +1,3 @@
+LIBRARY ext.dll
+EXPORTS
+  ext_mix

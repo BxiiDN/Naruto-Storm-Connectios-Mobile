@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 
 #define PAGE 4096ull
 #define MAXSEC 32
@@ -18,9 +19,44 @@ static int g_nsec;
 typedef struct { uint64_t key; uint8_t *mem; int writable; } slot_t;
 static slot_t g_pages[1u << HBITS];
 
+static cpu_t *g_cur;
+rt_stat_t rt_stat;
+
+static void dump_cs(cpu_t *c) {
+    if (!c) return;
+    uint32_t n = c->csn < RT_CS_DEPTH ? c->csn : RT_CS_DEPTH;
+    fprintf(stderr, "  jalur panggilan (call site, terdalam dulu; kedalaman %u):\n", c->csn);
+    for (uint32_t k = 0; k < n; k++)
+        fprintf(stderr, "    #%u 0x%llx\n", k, (unsigned long long)c->cs[(c->csn - 1 - k) % RT_CS_DEPTH]);
+}
+
 _Noreturn void trap(const char *why) {
     fprintf(stderr, "TRAP: %s\n", why);
+    dump_cs(g_cur);
     exit(3);
+}
+
+_Noreturn void rt_trapf(cpu_t *c, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "TRAP: ");
+    vfprintf(stderr, fmt, ap);
+    fprintf(stderr, "\n");
+    va_end(ap);
+    dump_cs(c ? c : g_cur);
+    exit(3);
+}
+
+typedef struct { uint64_t va, size; int writable; } region_t;
+static region_t g_reg[8192];
+static int g_nreg;
+
+int rt_map(uint64_t va, uint64_t size, int writable) {
+    if (g_nreg == 8192 || size == 0) return -1;
+    for (int i = 0; i < g_nreg; i++)
+        if (va < g_reg[i].va + g_reg[i].size && g_reg[i].va < va + size) return -1;
+    g_reg[g_nreg++] = (region_t){ va, size, writable };
+    return 0;
 }
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -91,7 +127,10 @@ uint8_t *rt_page(uint64_t va, int write) {
         if ((pva >= GUEST_STACK_TOP - GUEST_STACK_SIZE && pva < GUEST_STACK_TOP) ||
             (pva >= GUEST_SCRATCH_BASE && pva < GUEST_SCRATCH_BASE + GUEST_SCRATCH_SIZE)) {
             s->writable = 1; found = 1;
-        } else {
+        }
+        for (int i = 0; !found && i < g_nreg; i++)
+            if (pva >= g_reg[i].va && pva < g_reg[i].va + g_reg[i].size) { s->writable = g_reg[i].writable; found = 1; }
+        if (!found) {
             for (int i = 0; i < g_nsec; i++) {
                 sec_t *sc = &g_sec[i];
                 uint64_t span = sc->vsize > sc->rawsize ? sc->vsize : sc->rawsize;
@@ -120,9 +159,129 @@ uint8_t *rt_page(uint64_t va, int write) {
     return s->mem + (va % PAGE);
 }
 
+const uint8_t *rt_page_peek(uint64_t va) {
+    uint64_t key = va / PAGE, h = (key * 0x9E3779B97F4A7C15ull) >> (64 - HBITS);
+    for (uint32_t i = 0; i < (1u << HBITS); i++) {
+        slot_t *s = &g_pages[(h + i) & ((1u << HBITS) - 1)];
+        if (s->mem == NULL) return NULL;
+        if (s->key == key) return s->mem;
+    }
+    return NULL;
+}
+
+void rt_page_initial(uint64_t va, uint8_t out[4096]) {
+    uint64_t pva = va & ~(PAGE - 1);
+    memset(out, 0, PAGE);
+    for (int i = 0; i < g_nsec; i++) {
+        sec_t *sc = &g_sec[i];
+        for (uint64_t a = pva; a < pva + PAGE; a++)
+            if (a >= sc->va && a - sc->va < sc->rawsize && a - sc->va < sc->vsize) out[a - pva] = g_file[sc->rawptr + (a - sc->va)];
+    }
+}
+
 void rt_cpu_init(cpu_t *c) {
     memset(c, 0, sizeof *c);
     c->r[4] = GUEST_STACK_TOP - 0x1000;
+    g_cur = c;
+}
+
+void rt_poke64(uint64_t va, uint64_t v) {
+    for (int k = 0; k < 8; k++) {
+        uint8_t *p = rt_page(va + k, 0);
+        *p = (uint8_t)(v >> (8 * k));
+    }
+}
+
+/* Entri .pdata primer (bukan chained unwind) = awal fungsi yang diketahui. */
+int rt_is_func_start(uint64_t va) {
+    uint32_t pe = le32(g_file + 0x3c);
+    const uint8_t *oh = g_file + pe + 24;
+    uint32_t exrva = le32(oh + 112 + 3 * 8), exsz = le32(oh + 112 + 3 * 8 + 4);
+    for (int i = 0; i < g_nsec; i++) {
+        sec_t *sc = &g_sec[i];
+        if (g_base + exrva < sc->va || g_base + exrva >= sc->va + sc->rawsize) continue;
+        const uint8_t *p = g_file + sc->rawptr + (g_base + exrva - sc->va);
+        uint32_t want = (uint32_t)(va - g_base);
+        uint32_t lo = 0, hi = exsz / 12;
+        while (lo < hi) {
+            uint32_t mid = (lo + hi) / 2, b = le32(p + mid * 12);
+            if (b < want) lo = mid + 1; else hi = mid;
+        }
+        if (lo < exsz / 12 && le32(p + lo * 12) == want) {
+            uint32_t urva = le32(p + lo * 12 + 8);
+            for (int j = 0; j < g_nsec; j++) {
+                sec_t *u = &g_sec[j];
+                if (g_base + urva >= u->va && g_base + urva < u->va + u->rawsize)
+                    return ((g_file[u->rawptr + (g_base + urva - u->va)] >> 3) & 4) == 0;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+
+/* Apakah va adalah nilai pointer yang direlokasi (DIR64) di image = alamat fungsi yang diambil. */
+static int addr_taken(uint64_t va) {
+    uint32_t pe = le32(g_file + 0x3c);
+    const uint8_t *oh = g_file + pe + 24;
+    uint32_t rrva = le32(oh + 112 + 5 * 8), rsz = le32(oh + 112 + 5 * 8 + 4);
+    for (int i = 0; i < g_nsec; i++) {
+        sec_t *sc = &g_sec[i];
+        if (!rsz || g_base + rrva < sc->va || g_base + rrva >= sc->va + sc->rawsize) continue;
+        const uint8_t *p = g_file + sc->rawptr + (g_base + rrva - sc->va), *end = p + rsz;
+        while (p + 8 <= end) {
+            uint32_t page = le32(p), size = le32(p + 4);
+            if (size < 8) break;
+            for (uint32_t k = 8; k + 2 <= size; k += 2) {
+                uint16_t e = le16(p + k);
+                if (e >> 12 != 10) continue;
+                uint64_t slot = g_base + page + (e & 0xFFF), v = 0;
+                for (int j = 0; j < g_nsec; j++) {
+                    sec_t *d = &g_sec[j];
+                    if (slot >= d->va && slot + 8 <= d->va + d->rawsize) { memcpy(&v, g_file + d->rawptr + (slot - d->va), 8); break; }
+                }
+                if (v == va) return 1;
+            }
+            p += size;
+        }
+    }
+    return 0;
+}
+
+static const uint8_t *file_at_rva(uint32_t rva) {
+    for (int i = 0; i < g_nsec; i++)
+        if (g_base + rva >= g_sec[i].va && g_base + rva < g_sec[i].va + g_sec[i].rawsize)
+            return g_file + g_sec[i].rawptr + (g_base + rva - g_sec[i].va);
+    return NULL;
+}
+
+static int is_export(uint64_t va) {
+    uint32_t pe = le32(g_file + 0x3c);
+    const uint8_t *oh = g_file + pe + 24;
+    uint32_t erva = le32(oh + 112), esz = le32(oh + 116);
+    const uint8_t *ed = esz ? file_at_rva(erva) : NULL;
+    if (!ed) return 0;
+    const uint8_t *fn = file_at_rva(le32(ed + 28));
+    for (uint32_t i = 0; fn && i < le32(ed + 20); i++)
+        if (le32(fn + 4 * i) && g_base + le32(fn + 4 * i) == va) return 1;
+    return 0;
+}
+
+const char *rt_classify(uint64_t va, char *buf, size_t n) {
+    for (int i = 0; i < g_nsec; i++) {
+        sec_t *sc = &g_sec[i];
+        if (va < sc->va || va >= sc->va + sc->vsize) continue;
+        if (sc->ch & 0x20000000u) {
+            if (rt_is_func_start(va)) snprintf(buf, n, "awal fungsi game (.pdata) di %s, belum direkompilasi", sc->name);
+            else if (is_export(va)) snprintf(buf, n, "fungsi ekspor di %s, belum direkompilasi", sc->name);
+            else if (addr_taken(va)) snprintf(buf, n, "fungsi game (alamatnya ada di vtable/tabel data) di %s, belum direkompilasi", sc->name);
+            else snprintf(buf, n, "alamat kode di %s yang BUKAN awal fungsi yang diketahui", sc->name);
+        } else snprintf(buf, n, "alamat data di section %s (bukan kode)", sc->name);
+        return buf;
+    }
+    if (va >= RT_IMPORT_SENTINEL_BASE && va < RT_IMPORT_SENTINEL_BASE + 0x100000) snprintf(buf, n, "sentinel impor");
+    else snprintf(buf, n, "alamat di luar image (bukan kode game)");
+    return buf;
 }
 
 static const uint32_t K[64] = {

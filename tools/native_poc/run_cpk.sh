@@ -15,7 +15,7 @@ DEV_ROOT="${DEV_ROOT:-/storage/emulated/0/NSConnection}"
 mkdir -p "$OUT"
 "${PYTHON:-python3}" "$HERE/x64recomp.py" "$EXE" "$OUT/cpk_recomp.c" 0x14136a140 0x1414ed3d4 0x1414ed338
 "${PYTHON:-python3}" "$HERE/cpk_select.py" "$ROOT" "$MODE" > "$OUT/entries.tsv"
-CFLAGS=(-O2 -Wall -Wno-unused-label -I"$HERE")
+CFLAGS=(-O2 -ffp-contract=off -fno-fast-math -Wall -Wno-unused-label -I"$HERE")
 cc "${CFLAGS[@]}" -o "$OUT/cpk_ref" "$HERE/cpk_ref.c" "$HERE/recomp_rt.c"
 cc "${CFLAGS[@]}" -o "$OUT/cpk_host" "$HERE/test_cpk_recomp.c" "$HERE/recomp_rt.c" "$OUT/cpk_recomp.c"
 "$NDK_BIN/aarch64-linux-android29-clang" "${CFLAGS[@]}" -fPIE -pie -o "$OUT/cpk_arm64" \
