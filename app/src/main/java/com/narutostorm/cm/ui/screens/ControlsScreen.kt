@@ -64,6 +64,7 @@ import com.narutostorm.cm.controls.SimState
 import com.narutostorm.cm.controls.TouchLayout
 import com.narutostorm.cm.controls.TouchSimulator
 import com.narutostorm.cm.controls.VirtualInput
+import com.narutostorm.cm.core.CreateDocumentInDownloads
 import com.narutostorm.cm.core.StorageErrors
 import com.narutostorm.cm.core.safeName
 import com.narutostorm.cm.ui.components.Banner
@@ -115,7 +116,7 @@ private fun LayoutToolbar(c: AppContainer, layouts: List<TouchLayout>, active: T
     val scope = rememberCoroutineScope()
     var menu by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri: Uri? ->
+    val exporter = rememberLauncherForActivityResult(CreateDocumentInDownloads("application/json")) { uri: Uri? ->
         if (uri != null) scope.launch {
             val r = runCatching {
                 withContext(Dispatchers.IO) { ctx.contentResolver.openOutputStream(uri, "wt")?.use { it.write(c.controls.exportJson(active.id).toByteArray()) } ?: error("Tujuan tidak dapat ditulis") }

@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.narutostorm.cm.AppContainer
 import com.narutostorm.cm.core.AppJson
+import com.narutostorm.cm.core.CreateDocumentInDownloads
 import com.narutostorm.cm.core.Format
 import com.narutostorm.cm.core.StorageErrors
 import com.narutostorm.cm.gamepad.InputTestSummary
@@ -83,7 +83,7 @@ fun DiagnosticsScreen(c: AppContainer) {
             "launchConfigPreview" to AppJson.encodeToJsonElement(com.narutostorm.cm.runtime.LaunchConfig.serializer(), c.launcher.buildConfig()),
         ))
     }
-    val exporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+    val exporter = rememberLauncherForActivityResult(CreateDocumentInDownloads("application/zip")) { uri: Uri? ->
         if (uri != null) scope.launch {
             c.messages.post(runCatching { c.diagnostics.export(uri, report()) }.getOrElse { "Ekspor gagal: ${StorageErrors.friendly(it)}" })
         }

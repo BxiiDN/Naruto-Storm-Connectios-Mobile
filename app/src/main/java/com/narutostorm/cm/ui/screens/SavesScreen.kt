@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.narutostorm.cm.AppContainer
+import com.narutostorm.cm.core.CreateDocumentInDownloads
 import com.narutostorm.cm.core.Format
 import com.narutostorm.cm.core.StorageErrors
 import com.narutostorm.cm.core.safeName
@@ -97,10 +98,10 @@ fun SavesScreen(c: AppContainer) {
     val importZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) run { c.saves.importZip(viewProfile.id, uri) }
     }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+    val export = rememberLauncherForActivityResult(CreateDocumentInDownloads("application/zip")) { uri: Uri? ->
         if (uri != null) run { c.saves.exportProfile(viewProfile.id, uri) }
     }
-    val exportB = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri: Uri? ->
+    val exportB = rememberLauncherForActivityResult(CreateDocumentInDownloads("application/zip")) { uri: Uri? ->
         val b = exportBackup
         if (uri != null && b != null) run { c.saves.exportBackup(b.file, uri) }
     }
