@@ -42,10 +42,12 @@ Launcher Android untuk **NS Connections Mobile** di **Xiaomi Pad 6** (pipa · Sn
 
 ### Jalur native (riset, belum runtime)
 
-[`tools/native_poc`](tools/native_poc/README.md): 6 fungsi nyata dari `NSUNSC.exe` (RNG engine `nuccRand`/MT19937,
-`ccRandICore`, hash nama Nucc) direkompilasi statis dari kode mesin x86-64 ke C → ARM64 dan dijalankan di Pad 6.
-Hasilnya identik bit-per-bit dengan byte x86-64 asli pada 71.730 keluaran uji. Ini hanya bukti untuk satu irisan
-kecil kode game, bukan gameplay; daftar pekerjaan yang tersisa ada di README tersebut.
+[`tools/native_poc`](tools/native_poc/README.md) berisi kode mesin x86-64 nyata dari `NSUNSC.exe` yang direkompilasi statis ke C lalu ke ARM64, dan dijalankan di Pad 6 tanpa emulator. Hasilnya identik bit per bit dengan byte x86 asli. Bukti yang sudah ada:
+
+- **RNG dan hash Nucc** (6 fungsi): 3.069.737 keluaran uji, termasuk kasus batas, tanpa satu pun selisih dengan oracle.
+- **Pipeline arsip aset** (dekripsi Nucc dan dekompresi CRILAYLA, 7 fungsi): semua 4.012 entri terkompresi di `dataRegion.cpk` dan `platform1.cpk` diproses, menghasilkan 2,61 GB keluaran.
+
+Ini bukan gameplay. README tersebut juga memuat peta hambatan menuju inisialisasi game, diukur dari kode: cakupan lifter 49% per fungsi, 643 call tidak langsung di jalur `WinMain`, serta grafis, audio, dan I/O yang hanya dapat dijangkau lewat dispatch tidak langsung. Milestone berikutnya juga tercantum di sana.
 
 ## Build
 
