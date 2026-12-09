@@ -40,6 +40,13 @@ Launcher Android untuk **NS Connections Mobile** di **Xiaomi Pad 6** (pipa · Sn
 - Penonaktifan otomatis opsi yang tidak didukung (sistem kemampuan sudah ada: `CapabilityGate`).
 - Penilaian driver untuk Storm Connections (butuh uji game sungguhan).
 
+### Jalur native (riset, belum runtime)
+
+[`tools/native_poc`](tools/native_poc/README.md): 6 fungsi nyata dari `NSUNSC.exe` (RNG engine `nuccRand`/MT19937,
+`ccRandICore`, hash nama Nucc) direkompilasi statis dari kode mesin x86-64 ke C → ARM64 dan dijalankan di Pad 6.
+Hasilnya identik bit-per-bit dengan byte x86-64 asli pada 71.730 keluaran uji. Ini hanya bukti untuk satu irisan
+kecil kode game, bukan gameplay; daftar pekerjaan yang tersisa ada di README tersebut.
+
 ## Build
 
 Prasyarat: JDK 17+, Android SDK (platform 35, build-tools 35.0.0), NDK 27.2.12479018, CMake 3.22.1.
@@ -93,11 +100,11 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 ./gradlew testDebugUnitTest
 ```
 
-55 tes JVM, termasuk:
+58 tes JVM, termasuk:
 
-- Parser PE dengan EXE asli (dibuat dengan `llvm-rc` + `lld-link`), validator ELF/driver dengan `.so` ARM64/ARM32 asli.
+- Parser PE dengan EXE asli (dibuat dengan `llvm-rc` + `lld-link`), validator ELF/driver dengan `.so` ARM64/ARM32 asli (simbol HAL `HMI`, seperti driver Turnip nyata).
 - Aturan mods, matematika input & simulator multitouch, preset grafis & `CapabilityGate`, ZIP (zip-slip, CRC rusak), `JsonStore` pulih dari file rusak, impor/ekspor layout.
-- Robolectric: alur nyata save (backup sebelum ganti, restore), mods (konflik, DLL diblokir), driver (impor/tolak/hapus).
+- Robolectric: alur nyata save (backup sebelum ganti, restore), mods (konflik, DLL diblokir), driver (impor/tolak/hapus, validasi ulang driver lama).
 - Robolectric (grafis native): semua layar dirender di 1280×800 dp tanpa crash. Set `NSCM_SCREENS=/path` untuk menyimpan tangkapan layar.
 
 Inti uji Vulkan (`vk_test_core.cpp`) juga diuji di host dengan lavapipe + ASan/UBSan:
@@ -138,3 +145,8 @@ tools/               branding, uji host Vulkan
 
 - [libadrenotools](https://github.com/bylaws/libadrenotools) — BSD 2-Clause (`third_party/libadrenotools/LICENSE`).
 - AndroidX/Jetpack Compose, Kotlin, kotlinx — Apache 2.0.
+
+## Hasil uji perangkat
+
+Lihat [docs/PENGUJIAN-PAD6.md](docs/PENGUJIAN-PAD6.md): hasil per area di Pad 6, hash APK yang diuji, bug yang diperbaiki.
+Controller fisik belum diuji.
