@@ -5,7 +5,7 @@
 
 #define PAGE 4096ull
 #define MAXSEC 32
-#define HBITS 16
+#define HBITS 18
 
 typedef struct { char name[9]; uint64_t va; uint32_t vsize, rawptr, rawsize, ch; } sec_t;
 
@@ -75,15 +75,21 @@ static slot_t *lookup(uint64_t key) {
     trap("tabel halaman penuh");
 }
 
+typedef struct { uint64_t key; uint8_t *mem; int writable; } tlb_t;
+static tlb_t g_tlb[256];
+
 uint8_t *rt_page(uint64_t va, int write) {
     uint64_t key = va / PAGE;
+    tlb_t *t = &g_tlb[key & 255];
+    if (t->mem && t->key == key && (!write || t->writable)) return t->mem + (va % PAGE);
     slot_t *s = lookup(key);
     if (!s->mem) {
         uint64_t pva = key * PAGE;
         int found = 0;
         uint8_t *m = calloc(1, PAGE);
         if (!m) trap("OOM");
-        if (pva >= GUEST_STACK_TOP - GUEST_STACK_SIZE && pva < GUEST_STACK_TOP) {
+        if ((pva >= GUEST_STACK_TOP - GUEST_STACK_SIZE && pva < GUEST_STACK_TOP) ||
+            (pva >= GUEST_SCRATCH_BASE && pva < GUEST_SCRATCH_BASE + GUEST_SCRATCH_SIZE)) {
             s->writable = 1; found = 1;
         } else {
             for (int i = 0; i < g_nsec; i++) {
@@ -110,6 +116,7 @@ uint8_t *rt_page(uint64_t va, int write) {
         snprintf(b, sizeof b, "tulis ke halaman read-only 0x%llx", (unsigned long long)va);
         trap(b);
     }
+    t->key = key; t->mem = s->mem; t->writable = s->writable;
     return s->mem + (va % PAGE);
 }
 

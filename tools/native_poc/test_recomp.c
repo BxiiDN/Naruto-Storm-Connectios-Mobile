@@ -21,6 +21,14 @@ static void w_srand(uint32_t s) { C.r[1] = (C.r[1] & ~0xFFFFFFFFull) | s; uint64
 static uint32_t w_rand(void) { uint64_t sp = C.r[4]; recomp_14132d1f0(&C); if (C.r[4] != sp) trap("rsp"); return (uint32_t)C.r[0]; }
 static uint32_t w_randi(uint32_t n) { C.r[1] = n; uint64_t sp = C.r[4]; recomp_1410ac040(&C); if (C.r[4] != sp) trap("rsp"); return (uint32_t)C.r[0]; }
 
+static uint64_t w_put(const void *buf, size_t len) {
+    if (len > GUEST_SCRATCH_SIZE) trap("buffer uji terlalu besar");
+    const uint8_t *b = buf;
+    for (size_t i = 0; i < len; i++) wr8(&C, GUEST_SCRATCH_BASE + i, b[i]);
+    return GUEST_SCRATCH_BASE;
+}
+static uint32_t w_peek32(uint64_t va) { return rd32(&C, va); }
+
 int main(int argc, char **argv) {
     char err[128];
     if (argc < 2) { fprintf(stderr, "pakai: %s NSUNSC.exe\n", argv[0]); return 2; }
@@ -34,6 +42,12 @@ int main(int argc, char **argv) {
     if (rt_section(".rdata", &va, &vs, &rs)) return 2;
     uint8_t *rd = malloc(rs);
     for (uint32_t i = 0; i < rs; i++) rd[i] = rd8(&C, va + i);
-    api_t api = { w_hash, w_srand, w_rand, w_randi };
+    if (argc > 2 && strcmp(argv[2], "--fault-div0") == 0) {
+        /* ccRandICore(0xFFFFFFFF): n + 1 == 0 -> instruksi div asli memicu #DE. */
+        uint32_t v = w_randi(0xFFFFFFFFu);
+        printf("TIDAK ADA FAULT: %u\n", v);
+        return 0;
+    }
+    api_t api = { w_hash, w_srand, w_rand, w_randi, w_put, w_peek32 };
     return run_vectors(&api, rd, va, vs < rs ? vs : rs);
 }

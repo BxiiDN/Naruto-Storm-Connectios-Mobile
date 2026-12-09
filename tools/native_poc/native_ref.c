@@ -20,6 +20,10 @@ static void n_srand(uint32_t s) { S(s); }
 static uint32_t n_rand(void) { return R(); }
 static uint32_t n_randi(uint32_t n) { return RI(n); }
 
+static uint8_t *g_scratch;
+static uint64_t n_put(const void *buf, size_t len) { memcpy(g_scratch, buf, len); return (uint64_t)(uintptr_t)g_scratch; }
+static uint32_t n_peek32(uint64_t va) { return *(volatile const uint32_t *)(uintptr_t)va; }
+
 int main(int argc, char **argv) {
     char err[128];
     if (argc < 2 || rt_load_image(argv[1], err, sizeof err)) { fprintf(stderr, "load gagal\n"); return 2; }
@@ -44,6 +48,12 @@ int main(int argc, char **argv) {
     H = (hash_fn)0x140eba300ull; S = (srand_fn)0x14132d580ull; R = (rand_fn)0x14132d1f0ull; RI = (randi_fn)0x1410ac040ull;
     uint64_t va; uint32_t vs, rs;
     rt_section(".rdata", &va, &vs, &rs);
-    api_t api = { n_hash, n_srand, n_rand, n_randi };
+    g_scratch = malloc(GUEST_SCRATCH_SIZE);
+    if (argc > 2 && strcmp(argv[2], "--fault-div0") == 0) {
+        uint32_t v = n_randi(0xFFFFFFFFu);
+        printf("TIDAK ADA FAULT: %u\n", v);
+        return 0;
+    }
+    api_t api = { n_hash, n_srand, n_rand, n_randi, n_put, n_peek32 };
     return run_vectors(&api, (const uint8_t *)va, va, vs < rs ? vs : rs);
 }

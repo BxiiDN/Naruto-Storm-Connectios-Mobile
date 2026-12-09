@@ -55,6 +55,26 @@ class Image:
         self.pe = pefile.PE(data=data, fast_load=True)
         self.base = self.pe.OPTIONAL_HEADER.ImageBase
         self.text = next(s for s in self.pe.sections if s.Name.startswith(b'.text'))
+        import bisect, struct
+        ex = self.pe.OPTIONAL_HEADER.DATA_DIRECTORY[3]
+        raw = self.pe.get_data(ex.VirtualAddress, ex.Size)
+        self.pdata = sorted((self.base + b, self.base + e) for b, e, _ in struct.iter_unpack('<III', raw))
+        self.pdata_starts = [b for b, _ in self.pdata]
+        self.pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY['IMAGE_DIRECTORY_ENTRY_IMPORT']])
+        self.iat = {}
+        for d in getattr(self.pe, 'DIRECTORY_ENTRY_IMPORT', []):
+            dll = d.dll.decode().rsplit('.', 1)[0].replace('-', '_')
+            for imp in d.imports:
+                nm = imp.name.decode() if imp.name else f"ord{imp.ordinal}"
+                self.iat[imp.address] = (dll, nm)
+        self._bisect = bisect
+
+    def func_range(self, va):
+        """Rentang RUNTIME_FUNCTION (.pdata) yang memuat va, atau None (fungsi leaf tanpa unwind info)."""
+        i = self._bisect.bisect_right(self.pdata_starts, va) - 1
+        if i >= 0 and self.pdata[i][0] <= va < self.pdata[i][1]:
+            return self.pdata[i]
+        return None
 
     def code(self, va, n=16):
         return self.pe.get_data(va - self.base, n)
@@ -72,6 +92,7 @@ class FuncLifter:
         self.insns = {}
         self.callees = set()
         self.labels = set()
+        self.import_thunk = None
 
     def disasm_at(self, va):
         insn = next(self.md.disasm(self.img.code(va, 16), va), None)
@@ -79,7 +100,22 @@ class FuncLifter:
             raise LiftError(f"Gagal decode di {va:#x}")
         return insn
 
+    def iat_slot(self, i):
+        """Untuk `jmp/call qword ptr [rip+X]` ke slot IAT: kembalikan (dll, nama), selain itu None."""
+        if len(i.operands) != 1 or i.operands[0].type != X.X86_OP_MEM:
+            return None
+        m = i.operands[0].mem
+        if self.md.reg_name(m.base) != 'rip' or m.index != 0:
+            return None
+        return self.img.iat.get(i.address + i.size + m.disp)
+
     def discover(self):
+        first = self.disasm_at(self.entry)
+        if first.mnemonic == 'jmp' and self.iat_slot(first):
+            self.import_thunk = self.iat_slot(first)
+            self.insns[self.entry] = first
+            IMPORTS_USED.add(self.import_thunk)
+            return
         work = [self.entry]
         while work:
             va = work.pop()
@@ -104,13 +140,29 @@ class FuncLifter:
                     self.labels.add(t)
                     work.append(t)
                 if m == 'call':
-                    self.callees.add(self.imm_target(i))
+                    slot = self.iat_slot(i)
+                    if slot:
+                        IMPORTS_USED.add(slot)
+                    else:
+                        self.callees.add(self.imm_target(i))
                 va = i.address + i.size
 
     def is_internal_jump(self, t):
-        # Lompatan ke dalam rentang yang sudah/akan ditelusuri; heuristik konservatif:
-        # target sebelum entry atau jauh (>64 KiB) dianggap tail call ke fungsi lain.
-        return self.entry <= t < self.entry + 0x10000 and t not in KNOWN_ENTRIES
+        # Batas fungsi dari .pdata. Leaf tanpa unwind info tidak punya entri: lompatan maju
+        # yang tidak melewati int3 padding dianggap internal hanya jika tidak ke entri fungsi lain.
+        if t in KNOWN_ENTRIES:
+            return False
+        r = self.img.func_range(self.entry)
+        if r is not None:
+            return r[0] <= t < r[1]
+        if self.img.func_range(t) is not None and self.img.func_range(t)[0] == t:
+            return False
+        if t < self.entry:
+            raise LiftError(f"Lompatan mundur di fungsi leaf tanpa .pdata {self.entry:#x} -> {t:#x}")
+        gap = self.img.code(self.entry, t - self.entry)
+        if b'\xcc\xcc' in gap:
+            return False
+        return True
 
     def imm_target(self, i):
         if len(i.operands) != 1 or i.operands[0].type != X.X86_OP_IMM:
@@ -119,6 +171,13 @@ class FuncLifter:
 
 
 KNOWN_ENTRIES = set()
+IMPORTS_USED = set()
+
+POISON = ("c->r[1] = c->r[2] = c->r[8] = c->r[9] = c->r[10] = c->r[11] = 0xBADC0FFEE0DDF00Dull;")
+
+
+def imp_symbol(slot):
+    return f"imp_{slot[0]}_{slot[1]}"
 
 
 class Emitter:
@@ -217,7 +276,14 @@ class Emitter:
         f = self.f
         o = self.out
         o.append(f"static void f_{f.entry:x}(cpu_t *c) {{")
+        if f.import_thunk:
+            o.append(f"  /* thunk impor {f.import_thunk[0]}!{f.import_thunk[1]} */")
+            o.append(f"  {imp_symbol(f.import_thunk)}(c); {POISON}")
+            o.append("  c->last_ret = rd64(c, c->r[4]); c->r[4] += 8;")
+            o.append("}")
+            return "\n".join(o)
         order = sorted(f.insns)
+        self.valid_in = self.flag_dataflow()
         for idx, va in enumerate(order):
             i = f.insns[va]
             if va in f.labels:
@@ -236,10 +302,50 @@ class Emitter:
         o.append("}")
         return "\n".join(o)
 
+    FLAG_SET = {'cmp', 'test', 'sub', 'add', 'and', 'or', 'xor', 'inc', 'dec', 'neg'}
+    FLAG_KILL = {'shl', 'shr', 'sar', 'imul', 'btr', 'bts', 'btc', 'div', 'call'}
+
+    def flag_dataflow(self):
+        """Valid-in per instruksi: flag dari instruksi yang dimodelkan di SEMUA jalur masuk (meet = AND)."""
+        f = self.f
+        order = sorted(f.insns)
+        succ = {}
+        for idx, va in enumerate(order):
+            i = f.insns[va]
+            m = i.mnemonic
+            s = []
+            if m not in ('ret', 'jmp', 'int3') and not (f.import_thunk):
+                s.append(va + i.size)
+            if m == 'jmp' or m in Emitter.COND:
+                t = f.imm_target(i) if i.operands and i.operands[0].type == X.X86_OP_IMM else None
+                if t is not None and t in f.insns and (m != 'jmp' or t in f.labels):
+                    s.append(t)
+            succ[va] = [x for x in s if x in f.insns]
+        valid_in = {va: True for va in order}
+        valid_in[f.entry] = False
+        changed = True
+        while changed:
+            changed = False
+            out = {}
+            for va in order:
+                m = f.insns[va].mnemonic
+                v = valid_in[va]
+                if m in self.FLAG_SET:
+                    v = True
+                elif m in self.FLAG_KILL:
+                    v = False
+                out[va] = v
+            new = {va: True for va in order}
+            new[f.entry] = False
+            for va in order:
+                for t in succ[va]:
+                    new[t] = new[t] and out[va]
+            if new != valid_in:
+                valid_in, changed = new, True
+        return valid_in
+
     def flags_valid_at_label(self, va):
-        # Konservatif: flag tidak dibawa melewati label (semua target lompatan di fungsi
-        # target diawali instruksi yang menulis flag sebelum membacanya; kalau tidak, need_flags gagal).
-        return False
+        return self.valid_in.get(va, False)
 
     def one(self, i, m, ops):
         w = ops[0].size * 8 if ops else 0
@@ -278,14 +384,23 @@ class Emitter:
             return (f"{{ {CTYPE[w]} _a = {a}, _r = ({CTYPE[w]})(_a {sym} 1); c->zf = _r == 0; "
                     f"c->sf = ({STYPE[w]})_r < 0; c->of = {ofc}; {self.put(i, ops[0], '_r')} }}")
         if m in ('shr', 'shl', 'sar'):
-            cnt = ops[1].imm if len(ops) == 2 else 1
-            if len(ops) == 2 and ops[1].type != X.X86_OP_IMM:
-                raise LiftError("Shift dengan CL tidak didukung")
-            cnt &= 0x3F if w == 64 else 0x1F
             self.flags_valid = False
+            a = self.get(i, ops[0])
+            if len(ops) == 2 and ops[1].type == X.X86_OP_REG:
+                if self.f.md.reg_name(ops[1].reg) != 'cl':
+                    raise LiftError("Shift dengan register selain CL")
+                cm = 0x3F if w == 64 else 0x1F
+                if m == 'shr':
+                    e = f"({CTYPE[w]})({a} >> ((uint8_t)c->r[1] & {cm}))"
+                elif m == 'shl':
+                    e = f"({CTYPE[w]})({a} << ((uint8_t)c->r[1] & {cm}))"
+                else:
+                    e = f"({CTYPE[w]})(({STYPE[w]}){a} >> ((uint8_t)c->r[1] & {cm}))"
+                return self.put(i, ops[0], e)
+            cnt = ops[1].imm if len(ops) == 2 else 1
+            cnt &= 0x3F if w == 64 else 0x1F
             if cnt == 0:
                 return ""
-            a = self.get(i, ops[0])
             if m == 'shr':
                 e = f"({CTYPE[w]})({a} >> {cnt})"
             elif m == 'shl':
@@ -318,6 +433,27 @@ class Emitter:
             src = self.get(i, ops[1])
             # cmov 32-bit selalu meng-zero-extend tujuan, termasuk saat kondisi salah.
             return f"if ({self.COND[cc]}) {{ {self.put(i, ops[0], src)} }} else {{ {self.put(i, ops[0], self.get(i, ops[0]))} }}"
+        if m == 'cdqe':
+            return "c->r[0] = (uint64_t)(int64_t)(int32_t)c->r[0];"
+        if m == 'cwde':
+            return "c->r[0] = (uint64_t)(uint32_t)(int32_t)(int16_t)c->r[0];"
+        if m == 'cdq':
+            return "c->r[2] = (uint64_t)(uint32_t)(((int32_t)c->r[0]) < 0 ? 0xFFFFFFFFu : 0u);"
+        if m == 'cqo':
+            return "c->r[2] = ((int64_t)c->r[0]) < 0 ? ~0ull : 0ull;"
+        if m.startswith('set'):
+            cc = 'j' + m[3:]
+            if cc not in self.COND:
+                raise LiftError(f"Kondisi {m} tidak didukung")
+            self.need_flags(i)
+            return self.put(i, ops[0], f"(uint8_t)(({self.COND[cc]}) ? 1 : 0)")
+        if m == 'not':
+            return self.put(i, ops[0], f"({CTYPE[w]})~{self.get(i, ops[0])}")
+        if m == 'neg':
+            self.flags_valid = True
+            return (f"{{ {CTYPE[w]} _a = {self.get(i, ops[0])}, _r = ({CTYPE[w]})(0 - _a); c->zf = _r == 0; "
+                    f"c->sf = ({STYPE[w]})_r < 0; c->cf = _a != 0; c->of = _a == ({CTYPE[w]})(1ull << {w - 1}); "
+                    f"{self.put(i, ops[0], '_r')} }}")
         if m == 'div':
             if w not in (32, 64):
                 raise LiftError("div hanya 32/64-bit")
@@ -331,13 +467,18 @@ class Emitter:
             return f"c->r[4] -= 8; wr64(c, c->r[4], {self.get(i, ops[0], 64)});"
         if m == 'pop':
             return f"{{ uint64_t _v = rd64(c, c->r[4]); c->r[4] += 8; {self.put(i, ops[0], '_v')} }}"
+        if m == 'call' and self.f.iat_slot(i):
+            self.flags_valid = False
+            return f"{imp_symbol(self.f.iat_slot(i))}(c); {POISON}"
         if m == 'call':
             t = self.f.imm_target(i)
-            return f"c->r[4] -= 8; wr64(c, c->r[4], 0x{i.address + i.size:x}ull); f_{t:x}(c);"
+            ra = i.address + i.size
+            return (f"c->r[4] -= 8; wr64(c, c->r[4], 0x{ra:x}ull); f_{t:x}(c); "
+                    f"if (c->last_ret != 0x{ra:x}ull) trap(\"alamat kembali salah setelah call {t:#x}\");")
         if m == 'ret':
             if ops:
                 raise LiftError("ret imm tidak didukung")
-            return "c->r[4] += 8; return;"
+            return "c->last_ret = rd64(c, c->r[4]); c->r[4] += 8; return;"
         if m == 'jmp':
             t = self.f.imm_target(i)
             if t in self.f.labels:
@@ -379,11 +520,16 @@ def main():
         fo.write("/* Dihasilkan oleh x64recomp.py dari NSUNSC.exe sha256 " + EXPECTED_SHA256 + ".\n")
         fo.write(f"   {len(funcs)} fungsi, {total} instruksi x86-64. Jangan diedit manual. */\n")
         fo.write('#include "recomp_rt.h"\n')
+        for sl in sorted(IMPORTS_USED):
+            fo.write(f"void {imp_symbol(sl)}(cpu_t *c);\n")
         for f in sorted(funcs, key=lambda x: x.entry):
             fo.write(f"static void f_{f.entry:x}(cpu_t *c);\n")
         fo.write("\n\n".join(bodies) + "\n")
         for f in sorted(funcs, key=lambda x: x.entry):
-            fo.write(f"void recomp_{f.entry:x}(cpu_t *c) {{ c->r[4] -= 8; wr64(c, c->r[4], RECOMP_RET_SENTINEL); f_{f.entry:x}(c); }}\n")
+            fo.write(f"void recomp_{f.entry:x}(cpu_t *c) {{ c->r[4] -= 8; wr64(c, c->r[4], RECOMP_RET_SENTINEL); "
+                     f"f_{f.entry:x}(c); if (c->last_ret != RECOMP_RET_SENTINEL) trap(\"alamat kembali salah\"); }}\n")
+    if IMPORTS_USED:
+        print("impor Windows yang dibutuhkan:", ", ".join(f"{d}!{n}" for d, n in sorted(IMPORTS_USED)))
     print(f"{len(funcs)} fungsi, {total} instruksi:", ", ".join(f"{f.entry:#x}({len(f.insns)})" for f in sorted(funcs, key=lambda x: x.entry)))
 
 

@@ -12,11 +12,15 @@
 typedef struct {
     uint64_t r[16];
     uint8_t zf, sf, cf, of;
+    uint64_t last_ret;
 } cpu_t;
 
 #define RECOMP_RET_SENTINEL 0x00000000DEADC0DEull
 #define GUEST_STACK_TOP     0x00007FF000100000ull
 #define GUEST_STACK_SIZE    0x0000000000100000ull
+/* Region data uji (buffer input harness); bukan bagian image game. */
+#define GUEST_SCRATCH_BASE  0x00007FE000000000ull
+#define GUEST_SCRATCH_SIZE  0x0000000003000000ull
 
 _Noreturn void trap(const char *why);
 int rt_load_image(const char *path, char *err, size_t errlen);

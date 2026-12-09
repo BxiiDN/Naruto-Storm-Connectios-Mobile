@@ -13,3 +13,4 @@ captures/
 /app/src/branding/
 /keystore.properties
 .kotlin/
+__pycache__/
