@@ -12,3 +12,4 @@ captures/
 !/branding/README.md
 /app/src/branding/
 /keystore.properties
+.kotlin/
