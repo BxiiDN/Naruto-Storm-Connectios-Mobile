@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="nscm_bg">#FF060A14</color>
+    <style name="Theme.NSCM" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/nscm_bg</item>
+        <item name="android:statusBarColor">@color/nscm_bg</item>
+        <item name="android:navigationBarColor">@color/nscm_bg</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+    <style name="Theme.NSCM.Test" parent="Theme.NSCM">
+        <item name="android:windowFullscreen">true</item>
+    </style>
+</resources>

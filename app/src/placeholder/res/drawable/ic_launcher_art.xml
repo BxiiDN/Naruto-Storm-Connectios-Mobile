@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Artwork pengganti (asli buatan proyek) bila artwork resmi tidak disertakan. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="512dp" android:height="512dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <path android:fillColor="#0B1A33" android:pathData="M0,0h512v512h-512z" />
+    <path android:fillColor="#00000000" android:strokeColor="#2BD4F0" android:strokeWidth="14" android:strokeAlpha="0.85"
+        android:pathData="M256,96a160,160 0,1 1,-0.1 0M256,160a96,96 0,1 0,0.1 0" />
+    <path android:fillColor="#FF7A1A"
+        android:pathData="M256,180c42,0 76,34 76,76s-34,76 -76,76c-30,0 -54,-24 -54,-54s22,-50 48,-50c20,0 34,14 34,32s-12,28 -26,28" />
+    <path android:fillColor="#FFC25A" android:pathData="M256,236a20,20 0,1 1,-0.1 0z" />
+</vector>

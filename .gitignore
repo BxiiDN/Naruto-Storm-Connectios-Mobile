@@ -1,0 +1,14 @@
+.gradle/
+build/
+/local.properties
+/.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+captures/
+/dist/
+# Artwork resmi game milik pemegang hak cipta: tidak di-commit ke repo publik.
+/branding/*
+!/branding/README.md
+/app/src/branding/
+/keystore.properties
