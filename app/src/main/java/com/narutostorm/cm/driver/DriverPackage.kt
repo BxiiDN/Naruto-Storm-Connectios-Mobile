@@ -52,6 +52,9 @@ interface PackageContents {
  * kelengkapan file, dan dependensi (DT_NEEDED). Tidak memuat atau menjalankan library apa pun.
  */
 object DriverPackageValidator {
+    /** Naikkan setiap kali aturan berubah; driver terpasang dengan versi lebih lama divalidasi ulang. 2: simbol HAL "HMI". */
+    const val VERSION = 2
+
     /** Library sistem yang lazim tersedia untuk driver Vulkan pada Android. */
     val COMMON_SYSTEM_LIBS = setOf(
         "libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libnativewindow.so",
@@ -146,9 +149,10 @@ object DriverPackageValidator {
                 val ex = elf.exportsFound
                 if (ex == null) info("Tabel simbol $lib tidak terbaca; ekspor tidak diperiksa.")
                 else {
-                    if ("HAL_MODULE_INFO_SYM" !in ex) warn("$lib tidak mengekspor HAL_MODULE_INFO_SYM; libvulkan Android mungkin tidak dapat memuatnya.")
-                    if (ex.none { it == "vk_icdGetInstanceProcAddr" || it == "vkGetInstanceProcAddr" })
-                        warn("$lib tidak mengekspor vk_icdGetInstanceProcAddr/vkGetInstanceProcAddr.")
+                    // adrenotools memuat driver lewat jalur HAL libvulkan (hw_get_module), yang hanya
+                    // membutuhkan simbol HMI; titik masuk loader ICD desktop tidak dipakai di Android.
+                    if (ElfInspector.HAL_SYMBOL !in ex)
+                        warn("$lib tidak mengekspor simbol HAL \"${ElfInspector.HAL_SYMBOL}\" (HAL_MODULE_INFO_SYM); libvulkan Android tidak dapat memuatnya.")
                 }
             }
         }

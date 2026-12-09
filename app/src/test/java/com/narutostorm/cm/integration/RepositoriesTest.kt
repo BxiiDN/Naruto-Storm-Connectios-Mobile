@@ -7,7 +7,12 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.narutostorm.cm.Fixtures
 import com.narutostorm.cm.core.AppPaths
 import com.narutostorm.cm.core.StorageException
+import com.narutostorm.cm.core.AppJson
+import com.narutostorm.cm.driver.DriverPackageValidator
 import com.narutostorm.cm.driver.DriverRepository
+import com.narutostorm.cm.driver.InstalledDriver
+import com.narutostorm.cm.driver.IssueLevel
+import com.narutostorm.cm.driver.ValidationIssue
 import com.narutostorm.cm.mods.ModRepository
 import com.narutostorm.cm.saves.SaveRepository
 import kotlinx.coroutines.runBlocking
@@ -134,5 +139,31 @@ class RepositoriesTest {
         assertTrue(repo.state.value.installed.isEmpty())
         assertEquals(DriverRepository.SYSTEM_ID, repo.state.value.activeId)
         assertFalse(repo.dirOf(inst.id).exists())
+    }
+
+    @Test fun driverInstalledWithOldRulesIsRevalidated() = runBlocking {
+        val repo = DriverRepository(ctx, paths)
+        repo.reload()
+        val meta = """{"schemaVersion":1,"name":"Turnip","description":"uji","author":"t","packageVersion":"1","vendor":"Mesa",
+            "driverVersion":"24.1.0","minApi":28,"libraryName":"vulkan.ad07XX.so"}"""
+        val inst = repo.import(zip("t.zip", "meta.json" to meta.toByteArray(), "vulkan.ad07XX.so" to Fixtures.bytes("fixture_icd_arm64.elf")).uri).installed!!
+        assertEquals(DriverPackageValidator.VERSION, inst.validatorVersion)
+
+        // Simulasikan installed.json dari versi lama: peringatan palsu dan tanpa validatorVersion.
+        val json = File(repo.dirOf(inst.id), "installed.json")
+        val stale = inst.copy(
+            validation = inst.validation.copy(issues = inst.validation.issues + ValidationIssue(IssueLevel.WARNING, "tidak mengekspor HAL_MODULE_INFO_SYM")),
+            validatorVersion = 1,
+        )
+        json.setWritable(true, true)
+        json.writeText(AppJson.encodeToString(InstalledDriver.serializer(), stale))
+        json.setWritable(false, false)
+
+        repo.reload()
+        val now = repo.state.value.installed.single()
+        assertEquals(DriverPackageValidator.VERSION, now.validatorVersion)
+        assertTrue(now.validation.issues.toString(), now.validation.issues.none { "HAL_MODULE_INFO_SYM" in it.message })
+        assertEquals(DriverPackageValidator.VERSION, AppJson.decodeFromString(InstalledDriver.serializer(), json.readText()).validatorVersion)
+        assertFalse(json.canWrite())
     }
 }

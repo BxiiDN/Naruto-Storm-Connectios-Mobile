@@ -11,6 +11,7 @@ import org.junit.Test
 class DriverValidationTest {
     private val arm64 = Fixtures.bytes("fixture_icd_arm64.elf")
     private val arm32 = Fixtures.bytes("fixture_icd_arm32.elf")
+    private val arm64NoHal = Fixtures.bytes("fixture_icd_arm64_nohmi.elf")
 
     private class MapPackage(val data: Map<String, ByteArray>) : PackageContents {
         override val files: Map<String, Long> get() = data.mapValues { it.value.size.toLong() }
@@ -31,7 +32,8 @@ class DriverValidationTest {
         assertTrue("libc.so" in e.needed)
         val ex = assertNotNull(e.exportsFound).let { e.exportsFound!! }
         assertTrue("vk_icdGetInstanceProcAddr" in ex)
-        assertTrue("HAL_MODULE_INFO_SYM" in ex)
+        assertTrue("HMI" in ex)
+        assertFalse("HAL_MODULE_INFO_SYM" in ex)
         assertTrue(e.maxLoadAlign >= 16384)
     }
 
@@ -50,6 +52,20 @@ class DriverValidationTest {
         assertEquals("turnip/", v.rootPrefix)
         assertEquals("Mesa", v.meta?.vendor)
         assertEquals(1, v.libraries.size)
+    }
+
+    private fun warnings(v: DriverValidation) = v.issues.filter { it.level == IssueLevel.WARNING }
+
+    @Test fun halSymbolPresentGivesNoExportWarning() {
+        val v = DriverPackageValidator.validate(MapPackage(mapOf("meta.json" to meta(), "vulkan.turnip.so" to arm64)), 34)
+        assertTrue(errors(v).toString(), v.isValid)
+        assertTrue(warnings(v).toString(), warnings(v).none { "HMI" in it.message || "ProcAddr" in it.message })
+    }
+
+    @Test fun missingHalSymbolWarns() {
+        val v = DriverPackageValidator.validate(MapPackage(mapOf("meta.json" to meta(), "vulkan.turnip.so" to arm64NoHal)), 34)
+        assertTrue(errors(v).toString(), v.isValid)
+        assertTrue(warnings(v).toString(), warnings(v).any { "\"HMI\"" in it.message })
     }
 
     @Test fun missingMeta() {

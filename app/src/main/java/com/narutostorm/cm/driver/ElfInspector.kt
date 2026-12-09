@@ -35,9 +35,15 @@ class ElfFormatException(msg: String) : Exception(msg)
 
 /** Pembaca header ELF64 little-endian: DT_NEEDED, DT_SONAME, dan simbol ekspor terpilih. Hanya membaca. */
 object ElfInspector {
+    /**
+     * Nama simbol HAL Vulkan Android. Di <hardware/hardware.h> HAL_MODULE_INFO_SYM adalah makro
+     * untuk "HMI"; libvulkan (dan adrenotools) mencari simbol "HMI", bukan nama makronya.
+     */
+    const val HAL_SYMBOL = "HMI"
+
     val INTERESTING_SYMBOLS = setOf(
         "vk_icdGetInstanceProcAddr", "vk_icdNegotiateLoaderICDInterfaceVersion",
-        "vkGetInstanceProcAddr", "HAL_MODULE_INFO_SYM",
+        "vkGetInstanceProcAddr", HAL_SYMBOL,
     )
 
     fun inspect(src: RandomAccessSource, fileSize: Long, wanted: Set<String> = INTERESTING_SYMBOLS): ElfInfo {

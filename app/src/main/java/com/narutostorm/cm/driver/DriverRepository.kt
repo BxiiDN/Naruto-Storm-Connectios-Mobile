@@ -30,6 +30,8 @@ data class InstalledDriver(
     val installedAt: Long,
     val sourceFile: String,
     val sizeBytes: Long,
+    /** Versi aturan validasi yang menghasilkan [validation]; lebih lama dari sekarang → divalidasi ulang. */
+    val validatorVersion: Int = 1,
 )
 
 @Serializable
@@ -52,7 +54,8 @@ class DriverRepository(private val context: Context, private val paths: AppPaths
 
     suspend fun reload() = withContext(Dispatchers.IO) {
         val installed = paths.drivers.listFiles { f -> f.isDirectory && !f.name.startsWith(".") }.orEmpty().mapNotNull { d ->
-            runCatching { AppJson.decodeFromString(InstalledDriver.serializer(), File(d, "installed.json").readText()) }.getOrNull()
+            runCatching { AppJson.decodeFromString(InstalledDriver.serializer(), File(d, "installed.json").readText()) }
+                .getOrNull()?.let { revalidateIfStale(d, it) }
         }.sortedByDescending { it.installedAt }
         val cfg = store.load()
         val active = if (cfg.activeId == SYSTEM_ID || installed.any { it.id == cfg.activeId }) cfg.activeId else SYSTEM_ID
@@ -72,6 +75,37 @@ class DriverRepository(private val context: Context, private val paths: AppPaths
         d.deleteRecursively()
         if (_state.value.activeId == id) store.save(DriverConfig(SYSTEM_ID))
         reload()
+    }
+
+    /** Driver yang dipasang dengan aturan validasi lama divalidasi ulang dari file yang sudah terpasang. */
+    private fun revalidateIfStale(dir: File, d: InstalledDriver): InstalledDriver {
+        if (d.validatorVersion >= DriverPackageValidator.VERSION) return d
+        return runCatching {
+            val files = dir.listFiles { f -> f.isFile && f.name != "installed.json" }.orEmpty().associateBy { it.name }
+            val contents = object : PackageContents {
+                override val files = files.mapValues { it.value.length() }
+                override fun read(path: String, maxBytes: Int): ByteArray {
+                    val f = files[path] ?: throw StorageException("$path tidak ada")
+                    if (f.length() > maxBytes) throw StorageException("$path terlalu besar")
+                    return f.readBytes()
+                }
+            }
+            val v = DriverPackageValidator.validate(contents, Build.VERSION.SDK_INT, ::systemLibExists)
+            if (!v.isValid) return d
+            val updated = d.copy(validation = v, validatorVersion = DriverPackageValidator.VERSION)
+            val json = File(dir, "installed.json")
+            json.setWritable(true, true)
+            try {
+                AtomicFiles.writeText(json, AppJson.encodeToString(InstalledDriver.serializer(), updated))
+            } finally {
+                json.setWritable(false, false)
+            }
+            AppLog.i("Driver", "Validasi ulang: ${d.meta.name}")
+            updated
+        }.getOrElse { e ->
+            AppLog.w("Driver", "Validasi ulang ${d.id} gagal: ${e.message}")
+            d
+        }
     }
 
     private fun systemLibExists(name: String): Boolean =
@@ -115,7 +149,7 @@ class DriverRepository(private val context: Context, private val paths: AppPaths
             val st = File(paths.drivers, ".$id.part").also { it.deleteRecursively() }
             staging = st
             ZipUtil.extract(tmp, st, { p -> p.removePrefix(validation.rootPrefix).takeIf { p.startsWith(validation.rootPrefix) && it in keep } })
-            val inst = InstalledDriver(id, meta, validation, System.currentTimeMillis(), um.name, size)
+            val inst = InstalledDriver(id, meta, validation, System.currentTimeMillis(), um.name, size, DriverPackageValidator.VERSION)
             AtomicFiles.writeText(File(st, "installed.json"), AppJson.encodeToString(InstalledDriver.serializer(), inst))
             st.walkTopDown().filter { it.isFile }.forEach { it.setWritable(false, false); it.setReadable(true, true) }
             val dest = dirOf(id)
