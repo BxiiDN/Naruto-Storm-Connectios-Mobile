@@ -66,6 +66,9 @@ data class ScanResult(
     val truncated: Boolean = false,
     val status: GameFileStatus,
     val files: List<ScanFile> = emptyList(),
+    /** Analisis kesiapan runtime native untuk EXE utama (petunjuk, bukan klaim kompatibilitas). */
+    val readiness: ExeReadiness? = null,
+    val readinessError: String? = null,
 ) {
     fun summary(): ScanResult = copy(files = emptyList())
 }

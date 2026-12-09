@@ -167,6 +167,18 @@ class ScanRepository(
 
         val main = ScanAnalysis.pickMainExe(exes)
         val version = main?.pe?.bestVersion
+        var readiness: ExeReadiness? = null
+        var readinessError: String? = null
+        if (main != null) {
+            coroutineContext.ensureActive()
+            _state.value = ScanState.Running(ScanProgress(dirs, fileCount, bytes, main.path, "Analisis kesiapan runtime: ${main.path}"))
+            val doc = exeDocs.firstOrNull { it.first == main.path }?.second?.first
+            try {
+                readiness = doc?.let { withSource(tree, it) { src, size -> ExeReadinessAnalyzer.analyze(main.path, src, if (main.size > 0) main.size else size) } }
+            } catch (e: Exception) {
+                readinessError = e.message ?: e.javaClass.simpleName
+            }
+        }
         return ScanResult(
             treeUri = tree.toString(),
             rootLabel = rootLabel,
@@ -190,7 +202,28 @@ class ScanRepository(
             truncated = truncated,
             status = ScanAnalysis.status(fileCount, exes),
             files = files,
+            readiness = readiness,
+            readinessError = readinessError,
         )
+    }
+
+    private fun <T> withSource(tree: Uri, docId: String, block: (RandomAccessSource, Long) -> T): T? {
+        val uri = DocumentsContract.buildDocumentUriUsingTree(tree, docId)
+        return context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            FileInputStream(pfd.fileDescriptor).channel.use { ch ->
+                val src = RandomAccessSource { off, n ->
+                    val buf = ByteBuffer.allocate(n)
+                    var pos = off
+                    while (buf.hasRemaining()) {
+                        val r = ch.read(buf, pos)
+                        if (r <= 0) break
+                        pos += r
+                    }
+                    buf.array().copyOf(buf.position())
+                }
+                block(src, ch.size())
+            }
+        }
     }
 
     private fun inspectExe(tree: Uri, docId: String, path: String, size: Long): ExeInfo {

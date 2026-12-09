@@ -1,0 +1,23 @@
+config: config-modB
+character: naruto-modA
+only_game: only-game
+missing: ERR 2
+outside: ERR 5
+traversal: ERR 5
+save: SAVE-DATA-1
+settings: fps=60
+cow_size_before=9
+cow_pos=9
+only_game_after: only-game+patched
+attr_dir=0x0000000000000010
+attr_file=0x0000000000000080
+attr_missing=0x00000000ffffffff
+heap_zeroed=1
+heap_size=5000
+heap_keep=99
+module=C:\Game\t_files.exe len=19
+cmdline="C:\Game\t_files.exe"
+proc_known=1
+proc_unknown=0
+done
+[exit 7]

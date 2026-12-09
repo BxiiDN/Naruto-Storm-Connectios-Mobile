@@ -1,0 +1,23 @@
+LIBRARY kernel32.dll
+EXPORTS
+GetStdHandle
+WriteFile
+ExitProcess
+CreateFileA
+CreateFileW
+ReadFile
+CloseHandle
+GetLastError
+CreateDirectoryW
+GetFileAttributesA
+SetFilePointerEx
+GetFileSizeEx
+GetProcessHeap
+HeapAlloc
+HeapReAlloc
+HeapSize
+HeapFree
+GetModuleFileNameA
+GetCommandLineA
+GetProcAddress
+GetModuleHandleA

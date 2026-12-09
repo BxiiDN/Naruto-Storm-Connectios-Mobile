@@ -118,6 +118,14 @@ Kontrak v1 (`RuntimeRegistry.SUPPORTED_ABI = 1`):
    mods aktif sesuai urutan, dan driver (folder + nama library untuk adrenotools).
 4. Sisi native didokumentasikan di `app/src/main/cpp/runtime_api/nscm_runtime_api.h`.
 
+## Runtime native (dalam pengembangan)
+
+Runtime game dikembangkan sebagai **static recompilation** x86-64 → C → ARM64 (tanpa emulator, Wine, Box64, FEX, VM,
+atau streaming) di folder [`recomp/`](recomp/README.md): rekompiler, inti runtime, implementasi Win32 sendiri, dan VFS
+(mod berurutan + pengalihan save). Bagian itu sudah diuji pada program uji buatan sendiri di x86-64 dan ARM64, tetapi
+**belum menjalankan game** dan belum terhubung ke aplikasi; tombol MAIN tetap menampilkan "Runtime game belum terpasang".
+Layar Diagnostik menampilkan analisis kesiapan EXE game (import per DLL, `.pdata`, indikasi perlindungan) setelah scan.
+
 ## Struktur
 
 ```
@@ -132,9 +140,11 @@ app/src/main/java/com/narutostorm/cm/
 app/src/main/cpp/    uji Vulkan sintetis (JNI) + kontrak runtime
 third_party/libadrenotools/   BSD-2-Clause, tanpa modifikasi
 tools/               branding, uji host Vulkan
+recomp/              static recompiler + runtime native (lihat recomp/README.md)
 ```
 
 ## Lisensi pihak ketiga
 
 - [libadrenotools](https://github.com/bylaws/libadrenotools) — BSD 2-Clause (`third_party/libadrenotools/LICENSE`).
+- [Zydis](https://github.com/zyantific/zydis) & Zycore — MIT (`third_party/zydis`, `third_party/zycore`), hanya untuk tool rekompiler.
 - AndroidX/Jetpack Compose, Kotlin, kotlinx — Apache 2.0.

@@ -106,6 +106,7 @@ fun DiagnosticsScreen(c: AppContainer) {
             }
             Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 NeonCard(accent = Nscm.Orange) { SectionLabel("Status launcher"); status.forEach { KeyValue(it.key, it.value) } }
+                RuntimeReadinessCard(scan)
                 NeonCard {
                     SectionLabel("Isi ekspor")
                     Text(
@@ -113,6 +114,44 @@ fun DiagnosticsScreen(c: AppContainer) {
                             "driver_tests/*, input_tests/*, config/*.json, runtime/launch_config.json, logs/app_log*.txt",
                         color = Nscm.TextDim, style = MaterialTheme.typography.bodySmall,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RuntimeReadinessCard(scan: com.narutostorm.cm.game.ScanResult?) {
+    NeonCard(accent = Nscm.Cyan) {
+        SectionLabel("Runtime native (static recompilation)")
+        Text(
+            "Runtime game belum terpasang. Kode game x86-64 diterjemahkan ke ARM64 di PC dengan nscm-recomp; " +
+                "hasilnya bersifat pribadi dan tidak diunggah ke mana pun. Analisis di bawah hanya petunjuk, bukan klaim kompatibilitas.",
+            color = Nscm.TextDim, style = MaterialTheme.typography.bodySmall,
+        )
+        Spacer(Modifier.height(8.dp))
+        val r = scan?.readiness
+        when {
+            scan == null -> Text("Scan folder game untuk menganalisis EXE utama.", color = Nscm.TextDim)
+            r == null -> Text("Analisis EXE belum tersedia${scan.readinessError?.let { ": $it" } ?: " (EXE utama tidak terdeteksi)."}", color = Nscm.Warning)
+            else -> {
+                KeyValue("EXE dianalisis", r.path)
+                KeyValue("Arsitektur", if (r.is64Bit) "x86-64 (didukung rekompiler)" else "bukan 64-bit (belum didukung)")
+                KeyValue("Fungsi di .pdata", "%,d".format(r.pdataFunctions))
+                KeyValue("Import Win32", "${r.importCount} dari ${r.importsByDll.size} DLL · ${r.implementedImports} sudah diimplementasikan runtime")
+                KeyValue("Relokasi / TLS callback", "${if (r.hasRelocations) "ada" else "tidak ada"} / ${r.tlsCallbacks}")
+                Spacer(Modifier.height(6.dp))
+                Text("Subsistem yang dibutuhkan", color = Nscm.Text, style = MaterialTheme.typography.titleSmall)
+                r.subsystems.forEach { n ->
+                    Text(
+                        "• ${n.area}: ${n.importCount} fungsi" + (if (n.implemented > 0) " (${n.implemented} siap)" else " (belum ada)") + " — ${n.dlls.joinToString(limit = 6)}",
+                        color = Nscm.TextDim, style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                if (r.protectionHints.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Indikasi perlindungan (perlu verifikasi)", color = Nscm.Warning, style = MaterialTheme.typography.titleSmall)
+                    r.protectionHints.forEach { Text("• $it", color = Nscm.Warning, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }

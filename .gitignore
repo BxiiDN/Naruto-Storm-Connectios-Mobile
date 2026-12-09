@@ -12,3 +12,8 @@ captures/
 !/branding/README.md
 /app/src/branding/
 /keystore.properties
+
+# Kode C hasil rekompilasi EXE game = turunan kode game: jangan pernah di-commit.
+/private/
+/recomp-gen/
+/build-recomp/
